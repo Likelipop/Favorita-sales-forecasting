@@ -1,0 +1,10 @@
+# Act 2 — Historical replay: feed the 20 real weekly batches (2017-04-01
+# -> 2017-08-15) one window at a time, exactly as if they were arriving
+# in production. Each step carries its matching oil_<window>.csv.
+name: act2_replay
+description: >-
+  Replay the 20 real weekly batches from data/splits/replay_batches in
+  chronological order.
+expected_regime: normal
+batch_dir: "data/splits/replay_batches"
+sales_pattern: "batch_*.csv"

@@ -8,7 +8,7 @@ import dagster as dg
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 
 
-class MinIOResource(dg.ConfigurableResource):
+class RustFSResource(dg.ConfigurableResource):
     endpoint_url: str = "http://localhost:9000"
     access_key_id: str | None = None
     secret_access_key: str | None = None
@@ -124,7 +124,7 @@ class SelfHealerResource(dg.ConfigurableResource):
 def resources() -> dg.Definitions:
     return dg.Definitions(
         resources={
-            "minio": MinIOResource(
+            "rustfs": RustFSResource(
                 endpoint_url=os.getenv(
                     "MINIO_ENDPOINT",
                     os.getenv("MINIO_INTERNAL_ENDPOINT", "http://localhost:9000"),

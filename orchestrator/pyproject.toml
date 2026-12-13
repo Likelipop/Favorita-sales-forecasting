@@ -15,6 +15,7 @@ dependencies = [
 dev = [
     "dagster-dg-cli",
     "dagster-webserver",
+    "pytest>=9.2.0",
 ]
 
 [build-system]

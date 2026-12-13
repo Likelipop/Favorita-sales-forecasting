@@ -1,0 +1,9 @@
+# Act 4 — Bad contract: schema/type violations (bad_contract regime).
+# The blocking bronze contract checks must reject these batches before
+# they reach silver/gold, and the self-healing playbook quarantines them.
+name: act5_bad_contract
+description: >-
+  Replay synthetic batches generated under the bad_contract regime.
+expected_regime: bad_contract
+batch_dir: "data/splits/synthetic_batches/bad_contract"
+sales_pattern: "batch_*.csv"

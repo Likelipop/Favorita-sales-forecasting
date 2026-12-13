@@ -1,0 +1,27 @@
+# Act 1 — Baseline bootstrap.
+# Feeds the historical backbone once: baseline train window, validation
+# holdout, reference dims, and the full oil series. expected_regime is
+# control-plane metadata for evaluation; it never enters the data path.
+name: act1_baseline
+description: >-
+  One-time bootstrap: train_baseline + val_holdout + auxiliary dims +
+  full-range oil reference.
+expected_regime: normal
+steps:
+  - window_key: "2013-01-01_2016-12-31"
+    expected_regime: normal
+    files:
+      - { source: "data/splits/train_baseline/train.csv", table: sales }
+      - { source: "data/splits/train_baseline/oil.csv", table: oil }
+  - window_key: "2017-01-01_2017-03-31"
+    expected_regime: normal
+    files:
+      - { source: "data/splits/val_holdout/val.csv", table: sales }
+      - { source: "data/splits/val_holdout/oil.csv", table: oil }
+  - window_key: "reference"
+    expected_regime: normal
+    files:
+      - { source: "data/raw/oil.csv", table: oil }
+      - { source: "data/raw/stores.csv", table: stores }
+      - { source: "data/raw/transactions.csv", table: transactions }
+      - { source: "data/raw/holidays_events.csv", table: holidays_events }

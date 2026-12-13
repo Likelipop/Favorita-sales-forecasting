@@ -1,0 +1,9 @@
+# Act 3b — Covariate shift: P(X) changes (promotion patterns, oil
+# volatility) while P(Y|X) is preserved. Input-drift checks (PSI/Wasserstein)
+# should fire immediately on arrival.
+name: act4_covariate_shift
+description: >-
+  Replay synthetic batches generated under the covariate_shift regime.
+expected_regime: covariate_shift
+batch_dir: "data/splits/synthetic_batches/covariate_shift"
+sales_pattern: "batch_*.csv"

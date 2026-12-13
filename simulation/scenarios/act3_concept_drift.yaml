@@ -1,0 +1,9 @@
+# Act 3 — Concept drift: P(Y|X) changes (target shift on BEVERAGES /
+# GROCERY I). Input features look normal; residual drift should be what
+# the monitoring layer catches.
+name: act3_concept_drift
+description: >-
+  Replay synthetic batches generated under the concept_drift regime.
+expected_regime: concept_drift
+batch_dir: "data/splits/synthetic_batches/concept_drift"
+sales_pattern: "batch_*.csv"

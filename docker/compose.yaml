@@ -1,0 +1,419 @@
+name: favorita-mlops
+
+networks:
+  mlops-net:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  minio_data:
+  redis_data:
+  dagster_storage:
+  prometheus_data:
+  grafana_data:
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: favorita-postgres
+    env_file:
+      - ../.env
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./postgres/init-dbs.sql:/docker-entrypoint-initdb.d/init-dbs.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - mlops-net
+
+  minio:
+    image: rustfs/rustfs:latest
+    container_name: favorita-minio
+    env_file:
+      - ../.env
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "sh", "-ec", "curl -fsS http://127.0.0.1:9000/health && curl -fsS http://127.0.0.1:9001/rustfs/console/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - mlops-net
+
+  minio-init:
+    image: amazon/aws-cli:latest
+    container_name: favorita-minio-init
+    env_file:
+      - ../.env
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        for bucket in $${S3_BUCKETS}; do
+          if ! aws --endpoint-url "$${MINIO_INTERNAL_ENDPOINT}" s3api head-bucket --bucket "$${bucket}" >/dev/null 2>&1; then
+            aws --endpoint-url "$${MINIO_INTERNAL_ENDPOINT}" s3 mb "s3://$${bucket}"
+          fi
+        done
+        echo "All S3 buckets verified/created: $${S3_BUCKETS}"
+    networks:
+      - mlops-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: favorita-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    networks:
+      - mlops-net
+
+  spark-master:
+    build:
+      context: ..
+      dockerfile: docker/spark.Dockerfile
+    image: favorita-spark:3.5.8
+    container_name: favorita-spark-master
+    env_file:
+      - ../.env
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.master.Master
+      - --host
+      - spark-master
+      - --port
+      - "7077"
+      - --webui-port
+      - "8080"
+    ports:
+      - "7077:7077"
+      - "8080:8080"
+    volumes:
+      - ../spark_jobs:/opt/spark_jobs
+      - ../data:/app/data
+      - ../feature_repo:/app/feature_repo
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/json/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - mlops-net
+
+  spark-worker-1:
+    build:
+      context: ..
+      dockerfile: docker/spark.Dockerfile
+    image: favorita-spark:3.5.8
+    container_name: favorita-spark-worker-1
+    env_file:
+      - ../.env
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - --cores
+      - "${SPARK_WORKER_CORES:-1}"
+      - --memory
+      - "${SPARK_WORKER_MEMORY:-1536m}"
+      - --webui-port
+      - "8081"
+      - "${SPARK_MASTER:-spark://spark-master:7077}"
+    ports:
+      - "8081:8081"
+    volumes:
+      - ../spark_jobs:/opt/spark_jobs
+      - ../data:/app/data
+      - ../feature_repo:/app/feature_repo
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/json/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - mlops-net
+
+  spark-worker-2:
+    build:
+      context: ..
+      dockerfile: docker/spark.Dockerfile
+    image: favorita-spark:3.5.8
+    container_name: favorita-spark-worker-2
+    env_file:
+      - ../.env
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    command:
+      - /opt/spark/bin/spark-class
+      - org.apache.spark.deploy.worker.Worker
+      - --cores
+      - "${SPARK_WORKER_CORES:-1}"
+      - --memory
+      - "${SPARK_WORKER_MEMORY:-1536m}"
+      - --webui-port
+      - "8082"
+      - "${SPARK_MASTER:-spark://spark-master:7077}"
+    ports:
+      - "8082:8082"
+    volumes:
+      - ../spark_jobs:/opt/spark_jobs
+      - ../data:/app/data
+      - ../feature_repo:/app/feature_repo
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/json/"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - mlops-net
+
+  mlflow:
+    build:
+      context: ..
+      dockerfile: docker/mlflow.Dockerfile
+    image: favorita-mlflow:3.6.0
+    container_name: favorita-mlflow
+    env_file:
+      - ../.env
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+    ports:
+      - "5000:5000"
+    command:
+      - sh
+      - -ec
+      - >
+        mlflow server
+        --backend-store-uri "postgresql+psycopg://$${POSTGRES_USER}:$${POSTGRES_PASSWORD}@$${POSTGRES_HOST}:$${POSTGRES_PORT}/$${MLFLOW_PG_DB}"
+        --default-artifact-root s3://mlflow/
+        --host 0.0.0.0
+        --port 5000
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    networks:
+      - mlops-net
+
+  dagster-webserver:
+    build:
+      context: ..
+      dockerfile: docker/dagster.Dockerfile
+    image: favorita-dagster:1.13.33
+    container_name: favorita-dagster-webserver
+    env_file:
+      - ../.env
+    environment:
+      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
+      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
+      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    ports:
+      - "3000:3000"
+    volumes:
+      - ../orchestrator/src:/opt/dagster/app/orchestrator/src
+      - ../spark_jobs:/opt/dagster/app/spark_jobs
+      - ../data:/opt/dagster/app/data
+      - ../feature_repo:/opt/dagster/app/feature_repo
+      - ../self_healer:/opt/dagster/app/self_healer
+      - ../monitoring:/opt/dagster/app/monitoring
+      - ../simulation:/opt/dagster/app/simulation
+      - ./dagster/dagster.yaml:/opt/dagster/dagster_home/dagster.yaml:ro
+      - ./dagster/workspace.yaml:/opt/dagster/dagster_home/workspace.yaml:ro
+      - dagster_storage:/opt/dagster/dagster_home/storage
+      - /var/run/docker.sock:/var/run/docker.sock
+    command:
+      - /opt/dagster/app/orchestrator/.venv/bin/dagster-webserver
+      - -h
+      - "0.0.0.0"
+      - -p
+      - "3000"
+      - -w
+      - /opt/dagster/dagster_home/workspace.yaml
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:3000/server_info"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    networks:
+      - mlops-net
+
+  dagster-daemon:
+    build:
+      context: ..
+      dockerfile: docker/dagster.Dockerfile
+    image: favorita-dagster:1.13.33
+    container_name: favorita-dagster-daemon
+    env_file:
+      - ../.env
+    environment:
+      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
+      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
+      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      redis:
+        condition: service_healthy
+      spark-master:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    volumes:
+      - ../orchestrator/src:/opt/dagster/app/orchestrator/src
+      - ../spark_jobs:/opt/dagster/app/spark_jobs
+      - ../data:/opt/dagster/app/data
+      - ../feature_repo:/opt/dagster/app/feature_repo
+      - ../self_healer:/opt/dagster/app/self_healer
+      - ../monitoring:/opt/dagster/app/monitoring
+      - ../simulation:/opt/dagster/app/simulation
+      - ./dagster/dagster.yaml:/opt/dagster/dagster_home/dagster.yaml:ro
+      - ./dagster/workspace.yaml:/opt/dagster/dagster_home/workspace.yaml:ro
+      - dagster_storage:/opt/dagster/dagster_home/storage
+      - /var/run/docker.sock:/var/run/docker.sock
+    command:
+      - /opt/dagster/app/orchestrator/.venv/bin/dagster-daemon
+      - run
+      - -w
+      - /opt/dagster/dagster_home/workspace.yaml
+    networks:
+      - mlops-net
+
+  inference-api:
+    build:
+      context: ..
+      dockerfile: docker/api.Dockerfile
+    image: favorita-api:latest
+    container_name: favorita-inference-api
+    env_file:
+      - ../.env
+    environment:
+      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
+      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
+      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
+    depends_on:
+      redis:
+        condition: service_healthy
+      mlflow:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - ../services:/app/services
+      - ../feature_repo:/app/feature_repo
+      - ../data:/app/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8000/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 15s
+    networks:
+      - mlops-net
+
+  evidently-exporter:
+    build:
+      context: ..
+      dockerfile: docker/dagster.Dockerfile
+    image: favorita-dagster:1.13.33
+    container_name: favorita-evidently-exporter
+    profiles: ["observability"]
+    env_file:
+      - ../.env
+    ports:
+      - "8001:8001"
+    volumes:
+      - ../monitoring:/app/monitoring
+      - ../data:/app/data
+    command:
+      - /opt/dagster/app/orchestrator/.venv/bin/python
+      - /app/monitoring/evidently/prometheus_exporter.py
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8001/metrics"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    networks:
+      - mlops-net
+
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: favorita-prometheus
+    profiles: ["observability"]
+    ports:
+      - "9090:9090"
+    volumes:
+      - ../monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - evidently-exporter
+      - inference-api
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:9090/-/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - mlops-net
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: favorita-grafana
+    profiles: ["observability"]
+    env_file:
+      - ../.env
+    ports:
+      - "3001:3000"
+    volumes:
+      - ../monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - mlops-net

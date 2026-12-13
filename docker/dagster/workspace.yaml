@@ -1,0 +1,5 @@
+load_from:
+  - python_module:
+      module_name: orchestrator.definitions
+      working_directory: /opt/dagster/app/orchestrator/src
+      location_name: orchestrator

@@ -1,6 +1,6 @@
 import os
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any
 
 import dagster as dg
 
@@ -62,47 +62,6 @@ class MLflowResource(dg.ConfigurableResource):
         return MlflowClient(tracking_uri=self.tracking_uri)
 
 
-class SparkPipesResource(dg.ConfigurableResource):
-    container_name: str = "favorita-spark-master"
-    master_url: str = "spark://spark-master:7077"
-    spark_submit_path: str = "/opt/spark/bin/spark-submit"
-    docker_executable: str = "docker"
-
-    def build_command(
-        self,
-        script_path: str,
-        arguments: Sequence[str] = (),
-    ) -> list[str]:
-        if not script_path:
-            raise ValueError("script_path must not be empty")
-        return [
-            self.docker_executable,
-            "exec",
-            "--env",
-            "DAGSTER_PIPES_CONTEXT",
-            "--env",
-            "DAGSTER_PIPES_MESSAGES",
-            self.container_name,
-            self.spark_submit_path,
-            "--master",
-            self.master_url,
-            script_path,
-            *arguments,
-        ]
-
-    def submit(
-        self,
-        context: dg.AssetExecutionContext,
-        script_path: str,
-        arguments: Sequence[str] = (),
-    ) -> Any:
-        client = dg.PipesSubprocessClient()
-        return client.run(
-            context=context,
-            command=self.build_command(script_path, arguments),
-        )
-
-
 class FeastResource(dg.ConfigurableResource):
     repo_path: str = "feature_repo"
 
@@ -136,12 +95,6 @@ def resources() -> dg.Definitions:
                     "MLFLOW_TRACKING_URI",
                     os.getenv("MLFLOW_INTERNAL_TRACKING_URI", "http://localhost:5000"),
                 )
-            ),
-            "spark_pipes": SparkPipesResource(
-                container_name=os.getenv(
-                    "SPARK_MASTER_CONTAINER", "favorita-spark-master"
-                ),
-                master_url=os.getenv("SPARK_MASTER", "spark://spark-master:7077"),
             ),
             "feast": FeastResource(
                 repo_path=os.getenv("FEAST_REPO_PATH", "feature_repo")

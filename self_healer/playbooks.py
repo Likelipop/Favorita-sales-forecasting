@@ -1,1 +1,1 @@
-"""Safe remediation playbooks: quarantine, Spark failover, window expand/rollback."""
+"""Safe remediation playbooks: quarantine, compute retry tuning, window expand/rollback."""

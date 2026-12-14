@@ -1,4 +1,4 @@
-"""Tier 1 Dagster RetryPolicy presets for Spark Pipes, MinIO, and MLflow steps."""
+"""Tier 1 Dagster RetryPolicy presets for compute (Polars), RustFS, and MLflow steps."""
 
 import dagster as dg
 

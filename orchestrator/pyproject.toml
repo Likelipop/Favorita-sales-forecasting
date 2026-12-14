@@ -5,10 +5,17 @@ version = "0.1.0"
 dependencies = [
     "dagster==1.13.33",
     "dagster-mlflow>=0.29.33",
-    "dagster-pipes>=1.13.33",
     "boto3>=1.36",
     "feast[redis]",
     "mlflow>=3.6.0",
+    "polars>=2.2.0",
+    "scikit-learn>=1.9.1",
+    "pandas>=2.3.3",
+    "numpy>=2.4.6",
+    "scipy>=1.17.1",
+    "xgboost>=3.2.0",
+    "lightgbm>=4.7.0",
+    "catboost>=1.2.10",
 ]
 
 [dependency-groups]

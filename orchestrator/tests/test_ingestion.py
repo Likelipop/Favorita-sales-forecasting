@@ -11,7 +11,7 @@ from orchestrator.defs.ingestion.checks import (
     validate_sales_csv,
     validate_stores_csv,
 )
-from orchestrator.defs.resources import RustFSResource, SparkPipesResource
+from orchestrator.defs.resources import RustFSResource
 from orchestrator.defs.self_healing.retry_policies import INFRA_RETRY_POLICY
 from orchestrator.landing_zone import append_manifest, mark_uploaded, pending_entries
 
@@ -104,32 +104,6 @@ def test_rustfs_client_uses_s3_v4_and_path_style():
     assert client.meta.config.s3["addressing_style"] == "path"
     assert client.meta.config.request_checksum_calculation == "when_required"
     assert client.meta.config.response_checksum_validation == "when_required"
-
-
-def test_spark_pipes_command_forwards_pipe_environment_into_rustfs_spark_container():
-    resource = SparkPipesResource(
-        container_name="spark-master",
-        master_url="spark://spark-master:7077",
-        docker_executable="docker",
-    )
-    command = resource.build_command(
-        "/opt/spark_jobs/etl_silver_favorita.py",
-        ["--input", "s3a://bronze/raw_favorita/run/sales.csv"],
-    )
-    assert command[:7] == [
-        "docker",
-        "exec",
-        "--env",
-        "DAGSTER_PIPES_CONTEXT",
-        "--env",
-        "DAGSTER_PIPES_MESSAGES",
-        "spark-master",
-    ]
-    assert command[-3:] == [
-        "/opt/spark_jobs/etl_silver_favorita.py",
-        "--input",
-        "s3a://bronze/raw_favorita/run/sales.csv",
-    ]
 
 
 class _FakeS3Client:

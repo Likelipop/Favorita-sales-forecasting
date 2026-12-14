@@ -85,111 +85,6 @@ services:
     networks:
       - mlops-net
 
-  spark-master:
-    build:
-      context: ..
-      dockerfile: docker/spark.Dockerfile
-    image: favorita-spark:3.5.8
-    container_name: favorita-spark-master
-    env_file:
-      - ../.env
-    command:
-      - /opt/spark/bin/spark-class
-      - org.apache.spark.deploy.master.Master
-      - --host
-      - spark-master
-      - --port
-      - "7077"
-      - --webui-port
-      - "8080"
-    ports:
-      - "7077:7077"
-      - "8080:8080"
-    volumes:
-      - ../spark_jobs:/opt/spark_jobs
-      - ../data:/app/data
-      - ../feature_repo:/app/feature_repo
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8080/json/"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
-    networks:
-      - mlops-net
-
-  spark-worker-1:
-    build:
-      context: ..
-      dockerfile: docker/spark.Dockerfile
-    image: favorita-spark:3.5.8
-    container_name: favorita-spark-worker-1
-    env_file:
-      - ../.env
-    depends_on:
-      spark-master:
-        condition: service_healthy
-    command:
-      - /opt/spark/bin/spark-class
-      - org.apache.spark.deploy.worker.Worker
-      - --cores
-      - "${SPARK_WORKER_CORES:-1}"
-      - --memory
-      - "${SPARK_WORKER_MEMORY:-1536m}"
-      - --webui-port
-      - "8081"
-      - "${SPARK_MASTER:-spark://spark-master:7077}"
-    ports:
-      - "8081:8081"
-    volumes:
-      - ../spark_jobs:/opt/spark_jobs
-      - ../data:/app/data
-      - ../feature_repo:/app/feature_repo
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8081/json/"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
-    networks:
-      - mlops-net
-
-  spark-worker-2:
-    build:
-      context: ..
-      dockerfile: docker/spark.Dockerfile
-    image: favorita-spark:3.5.8
-    container_name: favorita-spark-worker-2
-    env_file:
-      - ../.env
-    depends_on:
-      spark-master:
-        condition: service_healthy
-    command:
-      - /opt/spark/bin/spark-class
-      - org.apache.spark.deploy.worker.Worker
-      - --cores
-      - "${SPARK_WORKER_CORES:-1}"
-      - --memory
-      - "${SPARK_WORKER_MEMORY:-1536m}"
-      - --webui-port
-      - "8082"
-      - "${SPARK_MASTER:-spark://spark-master:7077}"
-    ports:
-      - "8082:8082"
-    volumes:
-      - ../spark_jobs:/opt/spark_jobs
-      - ../data:/app/data
-      - ../feature_repo:/app/feature_repo
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8082/json/"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 15s
-    networks:
-      - mlops-net
-
   mlflow:
     build:
       context: ..
@@ -235,6 +130,8 @@ services:
       MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
       MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
       REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
+      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT}
+      AWS_ALLOW_HTTP: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -248,7 +145,6 @@ services:
       - "3000:3000"
     volumes:
       - ../orchestrator/src:/opt/dagster/app/orchestrator/src
-      - ../spark_jobs:/opt/dagster/app/spark_jobs
       - ../data:/opt/dagster/app/data
       - ../feature_repo:/opt/dagster/app/feature_repo
       - ../self_healer:/opt/dagster/app/self_healer
@@ -287,6 +183,8 @@ services:
       MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
       MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
       REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
+      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT}
+      AWS_ALLOW_HTTP: "true"
     depends_on:
       postgres:
         condition: service_healthy
@@ -294,13 +192,10 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
-      spark-master:
-        condition: service_healthy
       mlflow:
         condition: service_healthy
     volumes:
       - ../orchestrator/src:/opt/dagster/app/orchestrator/src
-      - ../spark_jobs:/opt/dagster/app/spark_jobs
       - ../data:/opt/dagster/app/data
       - ../feature_repo:/opt/dagster/app/feature_repo
       - ../self_healer:/opt/dagster/app/self_healer

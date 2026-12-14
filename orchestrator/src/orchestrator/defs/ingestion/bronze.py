@@ -73,72 +73,186 @@ def ingest_pending_entries(
     return uploaded
 
 
-def _bronze_asset(
-    asset_name: str,
-    table: str,
-    prefix: str,
-    partitioned: bool,
-) -> dg.AssetsDefinition:
-    @dg.asset(
-        name=asset_name,
-        partitions_def=WINDOW_PARTITIONS if partitioned else None,
-        retry_policy=INFRA_RETRY_POLICY,
+@dg.asset(
+    name="bronze_sales",
+    group_name="bronze",
+    partitions_def=WINDOW_PARTITIONS,
+    io_manager_key="bronze_silver_io_manager",
+    retry_policy=INFRA_RETRY_POLICY,
+)
+def bronze_sales(
+    context: dg.AssetExecutionContext,
+    rustfs: RustFSResource,
+) -> dict[str, Any]:
+    window_key = context.partition_key
+    prefix = "sales"
+    uploaded = ingest_pending_entries(
+        table="sales",
+        prefix=prefix,
+        partitioned=True,
+        client=rustfs.get_client(),
+        bucket=rustfs.bucket or BRONZE_BUCKET,
+        window_key=window_key,
     )
-    def _asset(
-        context: dg.AssetExecutionContext,
-        rustfs: RustFSResource,
-    ) -> dict[str, Any]:
-        window_key = (
-            context.partition_key if context.has_partition_key else None
-        )
-        uploaded = ingest_pending_entries(
-            table=table,
-            prefix=prefix,
-            partitioned=partitioned,
-            client=rustfs.get_client(),
-            bucket=rustfs.bucket or BRONZE_BUCKET,
-            window_key=window_key,
-        )
-        context.add_output_metadata(
-            {
-                "table": table,
-                "window_key": window_key or "all",
-                "uploaded_files": len(uploaded),
-                "s3_prefix": f"s3://{rustfs.bucket or BRONZE_BUCKET}/{prefix}",
-            }
-        )
-        context.log.info(
-            "%s: uploaded %s file(s) for table=%s window=%s",
-            asset_name,
-            len(uploaded),
-            table,
-            window_key or "all",
-        )
-        return {
-            "table": table,
+    context.add_output_metadata(
+        {
+            "table": "sales",
             "window_key": window_key,
-            "uploaded": uploaded,
+            "uploaded_files": len(uploaded),
+            "s3_prefix": f"s3://{rustfs.bucket or BRONZE_BUCKET}/{prefix}",
         }
+    )
+    context.log.info(
+        "bronze_sales: uploaded %s file(s) for table=sales window=%s",
+        len(uploaded),
+        window_key,
+    )
+    return {
+        "table": "sales",
+        "window_key": window_key,
+        "uploaded": uploaded,
+    }
 
-    _asset.__name__ = asset_name
-    return _asset
+
+@dg.asset(
+    name="bronze_oil",
+    group_name="bronze",
+    partitions_def=WINDOW_PARTITIONS,
+    io_manager_key="bronze_silver_io_manager",
+    retry_policy=INFRA_RETRY_POLICY,
+)
+def bronze_oil(
+    context: dg.AssetExecutionContext,
+    rustfs: RustFSResource,
+) -> dict[str, Any]:
+    window_key = context.partition_key
+    prefix = "exogenous/oil"
+    uploaded = ingest_pending_entries(
+        table="oil",
+        prefix=prefix,
+        partitioned=True,
+        client=rustfs.get_client(),
+        bucket=rustfs.bucket or BRONZE_BUCKET,
+        window_key=window_key,
+    )
+    context.add_output_metadata(
+        {
+            "table": "oil",
+            "window_key": window_key,
+            "uploaded_files": len(uploaded),
+            "s3_prefix": f"s3://{rustfs.bucket or BRONZE_BUCKET}/{prefix}",
+        }
+    )
+    context.log.info(
+        "bronze_oil: uploaded %s file(s) for table=oil window=%s",
+        len(uploaded),
+        window_key,
+    )
+    return {
+        "table": "oil",
+        "window_key": window_key,
+        "uploaded": uploaded,
+    }
 
 
-bronze_sales = _bronze_asset(
-    "bronze_sales", "sales", "sales", partitioned=True
+@dg.asset(
+    name="bronze_stores",
+    group_name="bronze",
+    io_manager_key="bronze_silver_io_manager",
+    retry_policy=INFRA_RETRY_POLICY,
 )
-bronze_oil = _bronze_asset(
-    "bronze_oil", "oil", "exogenous/oil", partitioned=True
+def bronze_stores(
+    context: dg.AssetExecutionContext,
+    rustfs: RustFSResource,
+) -> dict[str, Any]:
+    prefix = "reference/stores"
+    uploaded = ingest_pending_entries(
+        table="stores",
+        prefix=prefix,
+        partitioned=False,
+        client=rustfs.get_client(),
+        bucket=rustfs.bucket or BRONZE_BUCKET,
+    )
+    context.add_output_metadata(
+        {
+            "table": "stores",
+            "window_key": "all",
+            "uploaded_files": len(uploaded),
+            "s3_prefix": f"s3://{rustfs.bucket or BRONZE_BUCKET}/{prefix}",
+        }
+    )
+    context.log.info(
+        "bronze_stores: uploaded %s file(s) for table=stores window=all",
+        len(uploaded),
+    )
+    return {"table": "stores", "window_key": None, "uploaded": uploaded}
+
+
+@dg.asset(
+    name="bronze_transactions",
+    group_name="bronze",
+    io_manager_key="bronze_silver_io_manager",
+    retry_policy=INFRA_RETRY_POLICY,
 )
-bronze_stores = _bronze_asset(
-    "bronze_stores", "stores", "reference/stores", partitioned=False
+def bronze_transactions(
+    context: dg.AssetExecutionContext,
+    rustfs: RustFSResource,
+) -> dict[str, Any]:
+    prefix = "reference/transactions"
+    uploaded = ingest_pending_entries(
+        table="transactions",
+        prefix=prefix,
+        partitioned=False,
+        client=rustfs.get_client(),
+        bucket=rustfs.bucket or BRONZE_BUCKET,
+    )
+    context.add_output_metadata(
+        {
+            "table": "transactions",
+            "window_key": "all",
+            "uploaded_files": len(uploaded),
+            "s3_prefix": f"s3://{rustfs.bucket or BRONZE_BUCKET}/{prefix}",
+        }
+    )
+    context.log.info(
+        "bronze_transactions: uploaded %s file(s) for table=transactions window=all",
+        len(uploaded),
+    )
+    return {"table": "transactions", "window_key": None, "uploaded": uploaded}
+
+
+@dg.asset(
+    name="bronze_holidays_events",
+    group_name="bronze",
+    io_manager_key="bronze_silver_io_manager",
+    retry_policy=INFRA_RETRY_POLICY,
 )
-bronze_transactions = _bronze_asset(
-    "bronze_transactions", "transactions", "reference/transactions", partitioned=False
-)
-bronze_holidays_events = _bronze_asset(
-    "bronze_holidays_events",
-    "holidays_events",
-    "reference/holidays_events",
-    partitioned=False,
-)
+def bronze_holidays_events(
+    context: dg.AssetExecutionContext,
+    rustfs: RustFSResource,
+) -> dict[str, Any]:
+    prefix = "reference/holidays_events"
+    uploaded = ingest_pending_entries(
+        table="holidays_events",
+        prefix=prefix,
+        partitioned=False,
+        client=rustfs.get_client(),
+        bucket=rustfs.bucket or BRONZE_BUCKET,
+    )
+    context.add_output_metadata(
+        {
+            "table": "holidays_events",
+            "window_key": "all",
+            "uploaded_files": len(uploaded),
+            "s3_prefix": f"s3://{rustfs.bucket or BRONZE_BUCKET}/{prefix}",
+        }
+    )
+    context.log.info(
+        "bronze_holidays_events: uploaded %s file(s) for table=holidays_events window=all",
+        len(uploaded),
+    )
+    return {
+        "table": "holidays_events",
+        "window_key": None,
+        "uploaded": uploaded,
+    }

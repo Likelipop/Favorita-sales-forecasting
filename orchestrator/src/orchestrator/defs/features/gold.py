@@ -27,6 +27,7 @@ def _gold_asset(
 ) -> dg.AssetsDefinition:
     @dg.asset(
         name=asset_name,
+        group_name="gold",
         deps=deps,
         partitions_def=WINDOW_PARTITIONS,
         retry_policy=INFRA_RETRY_POLICY,

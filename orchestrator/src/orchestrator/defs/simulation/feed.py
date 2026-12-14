@@ -241,7 +241,11 @@ class FeedConfig(dg.Config):
     step: Optional[int] = None
 
 
-@dg.asset(name="simulation_feed", retry_policy=INFRA_RETRY_POLICY)
+@dg.asset(
+    name="simulation_feed",
+    group_name="simulation",
+    retry_policy=INFRA_RETRY_POLICY,
+)
 def simulation_feed(
     context: dg.AssetExecutionContext,
     config: FeedConfig,
@@ -253,6 +257,7 @@ def simulation_feed(
     """
     result = feed_step(config.scenario, config.step)
 
+    new_partitions: dict[str, list[str]] = {}
     partitioned_tables = {"sales", "oil"}
     if partitioned_tables & set(result["tables"]):
         existing = set(

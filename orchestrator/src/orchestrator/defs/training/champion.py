@@ -82,6 +82,7 @@ def run_champion_gate(
 
 @dg.asset(
     name="champion_gate",
+    group_name="training",
     deps=["train_model_arena"],
     retry_policy=INFRA_RETRY_POLICY,
     description="Compare arena best vs @champion; promote if val RMSLE improves.",

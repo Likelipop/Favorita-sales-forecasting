@@ -3,9 +3,90 @@ from pathlib import Path
 from typing import Any
 
 import dagster as dg
+import polars as pl
 
+from orchestrator.compute.storage import delete_s3_prefix, s3_client
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
+
+_BRONZE_SOURCE_PREFIXES = {
+    "bronze_sales": "sales",
+    "bronze_oil": "exogenous/oil",
+    "bronze_transactions": "reference/transactions",
+    "bronze_holidays_events": "reference/holidays_events",
+    "bronze_stores": "reference/stores",
+}
+
+_SILVER_TABLES = {
+    "silver_sales": "sales",
+    "silver_oil": "oil",
+    "silver_transactions": "transactions",
+    "silver_holidays_events": "holidays_events",
+    "silver_stores": "stores",
+}
+
+
+class BronzeSilverIOManager(dg.ConfigurableIOManager):
+    """Load Bronze CSVs for inputs and persist Silver DataFrames as Parquet."""
+
+    bronze_root: str = "s3://bronze"
+    silver_root: str = "s3://silver"
+
+    def handle_output(self, context: dg.OutputContext, obj: Any) -> None:
+        asset_name = context.asset_key.path[-1]
+        if asset_name in _BRONZE_SOURCE_PREFIXES:
+            # Bronze ingestion already persisted these raw CSVs to RustFS.
+            return
+
+        table = _SILVER_TABLES.get(asset_name)
+        if table is None:
+            raise ValueError(f"unsupported output asset: {asset_name}")
+        if not isinstance(obj, pl.DataFrame):
+            raise TypeError(f"{asset_name} must output a Polars DataFrame")
+
+        destination = f"{self.silver_root}/{table}"
+        client = s3_client()
+        if table == "stores":
+            delete_s3_prefix(destination, client)
+            obj.write_parquet(f"{destination}/part-0.parquet")
+            return
+        if "dt" not in obj.columns:
+            raise ValueError(f"{asset_name} output is missing the 'dt' column")
+
+        for partition in obj.partition_by("dt"):
+            dt = partition["dt"][0]
+            partition_path = f"{destination}/dt={dt}"
+            delete_s3_prefix(partition_path, client)
+            partition.drop("dt").write_parquet(
+                f"{partition_path}/part-0.parquet"
+            )
+
+    def load_input(self, context: dg.InputContext) -> pl.DataFrame:
+        if context.upstream_output is None:
+            raise RuntimeError("input has no upstream asset output")
+
+        asset_name = context.upstream_output.asset_key.path[-1]
+        bronze_prefix = _BRONZE_SOURCE_PREFIXES.get(asset_name)
+        if bronze_prefix is not None:
+            source = f"{self.bronze_root}/{bronze_prefix}/**/*.csv"
+            if context.has_asset_partitions:
+                window_key = context.asset_partition_key
+                source = (
+                    f"{self.bronze_root}/{bronze_prefix}/"
+                    f"window={window_key}/**/*.csv"
+                )
+            return pl.scan_csv(source).collect()
+
+        table = _SILVER_TABLES.get(asset_name)
+        if table is None:
+            raise ValueError(f"unsupported input asset: {asset_name}")
+
+        source = (
+            f"{self.silver_root}/{table}/*.parquet"
+            if table == "stores"
+            else f"{self.silver_root}/{table}/**/*.parquet"
+        )
+        return pl.scan_parquet(source).collect()
 
 
 class RustFSResource(dg.ConfigurableResource):
@@ -83,6 +164,7 @@ class SelfHealerResource(dg.ConfigurableResource):
 def resources() -> dg.Definitions:
     return dg.Definitions(
         resources={
+            "bronze_silver_io_manager": BronzeSilverIOManager(),
             "rustfs": RustFSResource(
                 endpoint_url=os.getenv(
                     "MINIO_ENDPOINT",

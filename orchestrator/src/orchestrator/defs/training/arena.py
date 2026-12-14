@@ -109,6 +109,7 @@ def run_arena(
 
 @dg.asset(
     name="train_model_arena",
+    group_name="training",
     retry_policy=INFRA_RETRY_POLICY,
     description="Train all 5 model families on train_baseline, evaluate on "
     "val_holdout, log MLflow runs. Returns per-family val metrics.",

@@ -127,6 +127,20 @@ def _numeric_cols(schema: dict[str, pl.DataType]) -> list[str]:
     ]
 
 
+def joined_feature_frame(
+    start: date | None = None,
+    end: date | None = None,
+    gold_root: str | Path | None = None,
+) -> tuple[pl.LazyFrame, Path]:
+    """Public accessor for the joined Gold lazy frame.
+
+    Same joins as the training loaders, exposed for monitoring consumers
+    (drift evaluation) that need the raw frame — feature columns plus the
+    ``sales`` label and entity keys, before any dtype narrowing.
+    """
+    return _joined_lazy(start, end, gold_root)
+
+
 def load_training_frame(
     start: date | None = None,
     end: date | None = None,

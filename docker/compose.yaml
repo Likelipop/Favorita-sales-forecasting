@@ -263,6 +263,8 @@ services:
     profiles: ["observability"]
     env_file:
       - ../.env
+    environment:
+      DRIFT_REPORT_PATH: /app/data/monitoring/drift_report.json
     ports:
       - "8001:8001"
     volumes:

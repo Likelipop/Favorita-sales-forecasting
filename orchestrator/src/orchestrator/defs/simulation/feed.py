@@ -146,6 +146,44 @@ def _entry_for(step: FeedStep, file_feed: FileFeed) -> dict[str, Any]:
     }
 
 
+def find_pending_step(
+    scenario_name: str,
+    *,
+    project_root: Path | None = None,
+    incoming_dir: Path | None = None,
+    scenarios_dir: Path | None = None,
+) -> FeedStep | None:
+    """Return the first scenario step that still has unrecorded files.
+
+    Read-only counterpart of ``feed_step`` — used by ``daily_simulation``
+    to decide whether a RunRequest is warranted without copying anything.
+    """
+    root = project_root or PROJECT_ROOT
+    incoming = incoming_dir or incoming_root(root)
+    spec = load_scenario(scenario_name, scenarios_dir)
+    steps = expand_scenario(spec, root)
+    manifest = read_manifest(incoming)
+    recorded_ids = {
+        (e.get("scenario"), e.get("step"), e.get("table"), e.get("dest"))
+        for e in manifest
+    }
+    for candidate in steps:
+        pending = [
+            f
+            for f in candidate.files
+            if (
+                scenario_name,
+                candidate.index,
+                f.table,
+                f"{TABLE_DIRS[f.table]}/{_dest_name(f.source)}",
+            )
+            not in recorded_ids
+        ]
+        if pending:
+            return candidate
+    return None
+
+
 def feed_step(
     scenario_name: str,
     step: int | None = None,

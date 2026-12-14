@@ -85,26 +85,64 @@ to prove this path: negative `sales`, empty `store_nbr`, and unknown
 `family` values must fail the check and stop silver/gold from consuming
 the batch.
 
-## Monitoring (planned)
+## Monitoring (implemented)
 
-- `monitoring/evidently/drift_report.py` — PSI / Wasserstein feature
-  drift + trailing RMSLE reports (stub)
-- `monitoring/evidently/prometheus_exporter.py` — exposes drift metrics
-  on `:8001` for Prometheus (compose profile `observability`)
-- `defs/monitoring/drift_evaluation.py` — Dagster asset wrapping the
-  report (stub)
-- Grafana dashboards provisioned under `monitoring/grafana/`
+- `monitoring/evidently/drift_report.py` — per-feature **PSI** (numeric
+  quantile bins + categorical frequency PSI) and **KS test** against a
+  *trailing 28-day reference window*, plus **trailing RMSLE** scored by
+  the current `@champion` pyfunc on windows that have ground truth.
+  Output: `data/monitoring/drift_report_<window>.json` + canonical
+  `drift_report.json`.
+- `monitoring/evidently/prometheus_exporter.py` — reads the latest report
+  and exposes `favorita_dataset_drift_score`,
+  `favorita_drifted_features_count`, `favorita_trailing_rmsle`, and
+  `favorita_drift_report_age_seconds` on `:8001` for Prometheus
+  (compose profile `observability`).
+- `defs/monitoring/drift_evaluation.py` — Dagster asset (window-partitioned)
+  that runs the report per fed batch; `defs/monitoring/checks.py` —
+  asset check that fails at `score >= 0.15` or `>= 3` drifted features.
+- `defs/sensors/drift_retrain_sensor.py` — on a breached window launches
+  `drift_alert`, which appends an incident to
+  `data/monitoring/incidents.jsonl`. **Retrain stays manual** — the human
+  gate is deliberate (see Self-Healing below).
+- Grafana dashboard `Favorita MLOps Overview` auto-provisioned under
+  `monitoring/grafana/provisioning/dashboards/`.
 
-## Self-Healing Tiers (planned)
+### Design decisions worth knowing
+
+- **No `evidently` dependency.** PSI + KS over ~20 features is ~150 lines
+  of numpy/scipy/polars — all already dependencies. Evidently's report
+  stack was heavier than the signal we need.
+- **Trailing reference, not the training baseline.** Level features
+  (oil price, promotion intensity) legitimately differ across years —
+  vs the 4-year baseline every batch false-alarms (measured: score 0.833
+  on same-regime val data). Drift means *changed vs recent past*.
+- **Calendar features excluded.** `day_of_month`, `weekday`, holiday
+  flags etc. are deterministic given the date — comparing them across
+  windows is guaranteed noise.
+- **`MIN_SUPPORT=50`.** Sparse date-level features (the weekly oil index
+  has ~5 distinct values per window) produce PSI noise, not signal —
+  they are skipped, not scored.
+- **KS test needs an effect-size gate.** At n≈300k rows the p-value is
+  ~0 for *any* difference; `ks_statistic > 0.15` is required in addition
+  to `p < 0.01`.
+- **Concept drift is caught by RMSLE, not marginals.** The
+  `concept_drift` regime changes P(y|X) — feature distributions may stay
+  similar while predictions degrade; `trailing_rmsle` is the signal that
+  sees it.
+
+## Self-Healing Tiers
 
 | Tier | Mechanism | Status |
 |------|-----------|--------|
 | 1 — Retry | `INFRA_RETRY_POLICY` (exponential backoff + jitter, 3 retries) on all compute/infra assets — `defs/self_healing/retry_policies.py` | **implemented** |
-| 2 — Sensors | `failure_healing_sensor`, `drift_retrain_sensor` — detect failed runs / drift and trigger remediation jobs | stubs |
-| 3 — Playbooks | `self_healer/playbooks.py` — quarantine bad batch, tune compute, expand/rollback window | stubs |
-| — Triage | `self_healer/triage_agent.py` — LLM classifier with deterministic offline fallback | stub |
+| 2 — Sensors | `failure_healing_sensor` records FAILED/CANCELED runs to `incidents.jsonl`; `drift_retrain_sensor` alerts on drift breaches → `drift_alert` incident | **implemented (record + alert only)** |
+| 3 — Playbooks | `self_healer/playbooks.py`, `triage_agent.py`, `agentic_triage` asset — deterministic rule-based triage with audit log; LLM hook optional | **designed, stub** |
 
-The design intent: Tier 1 handles transient infra failures silently;
-Tier 2 turns drift signals into retrain/rollback decisions; Tier 3
-executes safe, pre-approved remediations (never destructive) and logs
-every action for auditability.
+The implemented loop is deliberately human-in-the-loop: Tier 1 absorbs
+transient infra failures silently; Tier 2 turns drift/failure signals
+into durable incident records and Dagster-visible alerts; the retrain or
+rollback decision stays a human action. Auto-retrain was rejected for
+this deployment because the 2.6 GB Docker VM cannot safely run the arena
+concurrently with serving — and because promotion deserves a reviewer
+eye anyway.

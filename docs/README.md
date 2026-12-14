@@ -14,6 +14,7 @@ all runnable via Docker Compose on a single host.
 | 3 | [Feature Platform](03_feature_platform.md) | Gold feature sets, Feast entities/views, leakage guardrails |
 | 4 | [Model Training & Champion Promotion](04_model_training_and_champion.md) | 5-model arena, MLflow runs, walk-forward, @champion gate |
 | 5 | [Simulation, Drift & Self-Healing](05_simulation_drift_self_healing.md) | Scenario engine, synthetic drift regimes, monitoring, healing tiers |
+| 6 | [Inference API](06_inference_api.md) | /predict + /model-info, gold/live feature paths, hot-reload champion |
 
 ## Repository Layout
 

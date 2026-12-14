@@ -107,15 +107,28 @@ this is what makes weekly replay safe.
 `orchestrator/src/orchestrator/compute/gold_features.py` +
 `orchestrator/src/orchestrator/defs/features/gold.py`
 
-Gold produces three feature sets at *new* grains. The Dagster partition
-bounds only the **output** window; compute always reads full silver
-history so lag/rolling windows never see the future.
+Gold produces three partitioned feature sets at *new* grains plus one
+static dimension table. The Dagster partition bounds only the **output**
+window; compute always reads full silver history so lag/rolling windows
+never see the future.
 
 | Asset | Grain | Contents |
 |-------|-------|----------|
 | `gold_sales_features` | `(store_nbr, family, date)` | lag 1/7/14/28d, rolling mean/std, `onpromotion` lag, `transactions_lag_1d`, `store_family_id` |
 | `gold_calendar_features` | `(date)` | weekday, payday, month boundaries, holiday flags, lagged oil |
-| `gold_store_profile` | `(store_nbr, date)` | store dims + trailing-90d baselines |
+| `gold_store_profile` | `(store_nbr, date)` | trailing-90d baselines only — static dims moved to `dim_store` |
+| `gold_dim_store` | `(store_nbr)` | static store dims: `store_type`, `city`, `state`, `cluster` |
+
+Static attributes live in `dim_store` (~54 rows) instead of being
+broadcast as strings onto 2.7M fact rows — strings never reach the
+training frame, which is what made the pandas path OOM. See
+`mi_doc/notes/09_gold_redesign_and_training_pipeline.md`.
+
+Output layout is **month dirs, day files**:
+`s3://gold/<set>/dt=YYYY-MM/part-YYYY-MM-DD.parquet` — month-level
+partition pruning with day-level overwrite safety for replays. Numeric
+features are written Float32 (the `sales` label stays Float64).
+`dim_store` is written flat as `dim_store/part-0.parquet` (no `dt`).
 
 Gold **dual-writes**: `s3://gold/` is the system of record, and a local
 mirror `data/gold/` feeds Feast's `FileSource` (Feast reads local parquet
@@ -148,4 +161,6 @@ entries for a given table materializes empty — expected, not an error.
 7. champion_gate            → promote @champion if val RMSLE improves
 ```
 
-Steps 1–4 are implemented and verified; 5–7 partially (see docs 3–4).
+Steps 1–4 are implemented and verified; 5 is implemented (bounded
+lookback window — see `feast_materialize` asset docs); 6–7 implemented
+(see docs 4, 6).

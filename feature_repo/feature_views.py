@@ -37,6 +37,15 @@ gold_calendar_source = FileSource(
     created_timestamp_column="created",
 )
 
+# dim_store is a static dimension — event_timestamp is pinned to the
+# dataset start (see build_dim_store); Feast still requires the fields
+# for registry inference
+gold_dim_store_source = FileSource(
+    path="../data/gold/dim_store",
+    timestamp_field="event_timestamp",
+    created_timestamp_column="created",
+)
+
 # ---------------------------------------------------------------------------
 # Feature views
 # ---------------------------------------------------------------------------
@@ -71,13 +80,23 @@ store_profile_fv = FeatureView(
         Field(name="store_avg_sales_90d", dtype=Float32),
         Field(name="store_active_days_90d", dtype=Int64),
         Field(name="store_avg_onpromotion_90d", dtype=Float32),
+    ],
+    source=gold_store_profile_source,
+    description="Per (store_nbr, date) trailing-90d baselines — static dims live in store_dim",
+)
+
+store_dim_fv = FeatureView(
+    name="store_dim",
+    entities=[store],
+    ttl=timedelta(days=3650),
+    schema=[
         Field(name="store_type", dtype=String),
         Field(name="city", dtype=String),
         Field(name="state", dtype=String),
         Field(name="cluster", dtype=Int64),
     ],
-    source=gold_store_profile_source,
-    description="Per (store_nbr, date) store dims + trailing-90d baselines",
+    source=gold_dim_store_source,
+    description="Static store attributes — one row per store_nbr",
 )
 
 calendar_features_fv = FeatureView(
@@ -108,6 +127,7 @@ forecast_features = FeatureService(
     features=[
         sales_features_fv,
         store_profile_fv,
+        store_dim_fv,
         calendar_features_fv,
     ],
 )

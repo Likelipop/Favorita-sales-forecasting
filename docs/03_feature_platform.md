@@ -3,8 +3,10 @@
 ## Gold Feature Sets
 
 `orchestrator/src/orchestrator/compute/gold_features.py` produces three
-feature sets. All are written twice: `s3://gold/<set>/dt=<date>/` (lake)
-and `data/gold/<set>/dt=<date>/` (local mirror consumed by Feast).
+partitioned feature sets plus a static dimension table. All are written
+twice: `s3://gold/<set>/dt=<month>/part-<day>.parquet` (lake) and
+`data/gold/<set>/dt=<month>/part-<day>.parquet` (local mirror consumed by
+Feast). `dim_store` is written flat as `dim_store/part-0.parquet`.
 
 ### `sales_features` — grain `(store_nbr, family, date)`
 
@@ -29,14 +31,22 @@ earlier — oil quotes publish with a lag).
 
 ### `store_profile` — grain `(store_nbr, date)`
 
-Store dimensions (`store_type`, `city`, `state`, `cluster`) plus
-trailing-90-day baselines: `store_avg_sales_90d`,
+Trailing-90-day baselines only: `store_avg_sales_90d`,
 `store_active_days_90d`, `store_avg_onpromotion_90d`.
 
 I changed this from a single row per store to **daily grain** during
 Phase 5 — a static per-store baseline computed over the whole window
 would leak future information into early dates of that window. The
 daily grain lets each date carry baselines ending at D-1.
+
+### `dim_store` — grain `(store_nbr)`, static
+
+Store dimensions (`store_type`, `city`, `state`, `cluster`) — one row
+per store, no date grain. I moved these out of `store_profile` in the
+Gold v2 redesign: they are store-static, so broadcasting them as strings
+onto 2.7M fact rows cost ~1GB of pandas objects at train time. Downstream
+consumers join `dim_store` by `store_nbr` and encode the strings to
+small-int codes themselves.
 
 ## Feast Feature Store
 
@@ -47,15 +57,16 @@ daily grain lets each date carry baselines ending at D-1.
 | Entity | Join key | Type | Used by |
 |--------|----------|------|---------|
 | `store_family` | `store_family_id` (`"<store>_<family>"`) | STRING | `sales_features` |
-| `store` | `store_nbr` | INT64 | `store_profile` |
+| `store` | `store_nbr` | INT64 | `store_profile`, `store_dim` |
 | `forecast_date` | `date` | UNIX_TIMESTAMP | `calendar_features` |
 
 ### Feature Views (`feature_repo/feature_views.py`)
 
-Three `FileSource`s point at `data/gold/*/dt=*/` parquet (hive-partitioned,
-`event_timestamp` = target date, `created` = write timestamp). Three
-FeatureViews expose the schemas above; a single `forecast_features`
-FeatureService bundles them for retrieval.
+Four `FileSource`s point at `data/gold/*/dt=*/` parquet (hive-partitioned
+by month, `event_timestamp` = target date, `created` = write timestamp);
+`dim_store` is a flat unpartitioned source. Four FeatureViews expose the
+schemas above — `store_profile` (baselines), `store_dim` (static attrs) —
+and a single `forecast_features` FeatureService bundles them.
 
 The **target `sales` is deliberately absent from every schema** — it is
 the label, and including it as a feature would be the most direct form of

@@ -76,3 +76,10 @@ def delete_s3_prefix(url: str, client: Any | None = None) -> int:
     """Delete all objects under an ``s3://bucket/prefix`` URL."""
     bucket, prefix = parse_s3_url(url)
     return delete_prefix(client or s3_client(), bucket, prefix)
+
+
+def delete_s3_object(url: str, client: Any | None = None) -> int:
+    """Delete a single ``s3://bucket/key`` object. Returns 1 if deleted."""
+    bucket, key = parse_s3_url(url)
+    (client or s3_client()).delete_object(Bucket=bucket, Key=key)
+    return 1

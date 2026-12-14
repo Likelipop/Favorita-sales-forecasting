@@ -76,3 +76,25 @@ gold_store_profile = _gold_asset(
     "store_profile",
     deps=[silver_sales, silver_stores],
 )
+
+
+@dg.asset(
+    name="gold_dim_store",
+    group_name="gold",
+    deps=[silver_stores],
+    retry_policy=INFRA_RETRY_POLICY,
+)
+def gold_dim_store(context: dg.AssetExecutionContext) -> dg.MaterializeResult:
+    """Static store dimension (store_nbr -> type/city/state/cluster).
+
+    Unpartitioned: store attributes are static, so one flat parquet is
+    rewritten on each materialization. Downstream training joins this by
+    ``store_nbr`` instead of carrying strings on the fact grain.
+    """
+    metadata = run_gold(feature_set="dim_store", window_key=None)
+    return dg.MaterializeResult(
+        metadata={
+            "feature_set": dg.MetadataValue.text(metadata["feature_set"]),
+            "rows_out": dg.MetadataValue.text(str(metadata["rows_out"])),
+        }
+    )

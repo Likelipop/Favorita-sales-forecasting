@@ -18,10 +18,13 @@ Leakage rules enforced here (see mi_doc/notes/05_leakage_guardrails.md):
 - ``event_timestamp`` = the forecast target date; the row's contents are
   already knowable-time safe.
 
-Output (partitioned by day so weekly replay windows overwrite safely)::
+Output (month dirs, day files — replays overwrite per-day safely)::
 
-    s3://gold/<feature_set>/dt=YYYY-MM-DD/part-0.parquet
-    data/gold/<feature_set>/dt=YYYY-MM-DD/part-0.parquet   (local mirror for Feast)
+    s3://gold/<feature_set>/dt=YYYY-MM/part-YYYY-MM-DD.parquet
+    data/gold/<feature_set>/dt=YYYY-MM/part-YYYY-MM-DD.parquet   (local mirror)
+
+``dim_store`` is the exception: a static ~54-row dimension table written
+flat as ``dim_store/part-0.parquet`` (no ``dt`` partition).
 """
 
 import re
@@ -31,7 +34,11 @@ from typing import Any
 
 import polars as pl
 
-from orchestrator.compute.storage import delete_s3_prefix, s3_client
+from orchestrator.compute.storage import (
+    delete_s3_object,
+    delete_s3_prefix,
+    s3_client,
+)
 
 FEATURE_SETS = ("sales_features", "calendar_features", "store_profile")
 _WINDOW_RE = re.compile(r"^(\d{4}-\d{2}-\d{2})_(\d{4}-\d{2}-\d{2})$")
@@ -79,30 +86,61 @@ def _default_gold_local() -> str | None:
 def _write_gold_partitioned(
     df: pl.DataFrame, feature_set: str, gold_root: str, gold_local: str | None
 ) -> list[str]:
-    """Write ``dt=<date>/part-0.parquet`` partitions to S3 + local mirror.
+    """Write ``dt=<month>/part-<day>.parquet`` partitions to S3 + local mirror.
 
-    Only the ``dt=`` dirs present in ``df`` are replaced.
+    ``dt`` holds ``YYYY-MM`` (month-level pruning); each file is named by its
+    day so re-running any day window overwrites exactly that file — the same
+    replay-safety property the old ``dt=YYYY-MM-DD`` layout had.
     """
     client = s3_client()
     written: list[str] = []
 
     s3_dst = f"{gold_root}/{feature_set}"
-    for part in df.partition_by("dt"):
-        dt = part["dt"][0]
-        delete_s3_prefix(f"{s3_dst}/dt={dt}", client)
-        part.drop("dt").write_parquet(f"{s3_dst}/dt={dt}/part-0.parquet")
-        written.append(f"{s3_dst}/dt={dt}")
+    for month_part in df.partition_by("dt"):
+        month = month_part["dt"][0]
+        for day_part in month_part.partition_by("date"):
+            day = day_part["date"][0].isoformat()
+            key = f"{s3_dst}/dt={month}/part-{day}.parquet"
+            delete_s3_object(key, client)
+            day_part.drop("dt").write_parquet(key)
+            written.append(key)
 
     if gold_local:
         try:
             local_dst = Path(gold_local) / feature_set
-            for part in df.partition_by("dt"):
-                dt = part["dt"][0]
-                pdir = local_dst / f"dt={dt}"
-                pdir.mkdir(parents=True, exist_ok=True)
-                for old in pdir.glob("*.parquet"):
-                    old.unlink()
-                part.drop("dt").write_parquet(str(pdir / "part-0.parquet"))
+            for month_part in df.partition_by("dt"):
+                month = month_part["dt"][0]
+                for day_part in month_part.partition_by("date"):
+                    day = day_part["date"][0].isoformat()
+                    pdir = local_dst / f"dt={month}"
+                    pdir.mkdir(parents=True, exist_ok=True)
+                    target = pdir / f"part-{day}.parquet"
+                    for old in pdir.glob(f"part-{day}*.parquet"):
+                        if old != target:
+                            old.unlink()
+                    day_part.drop("dt").write_parquet(str(target))
+        except Exception as error:  # local mirror is best-effort
+            print(f"WARNING: local gold mirror failed: {error}")
+    return written
+
+
+def _write_dim_store(
+    df: pl.DataFrame, gold_root: str, gold_local: str | None
+) -> list[str]:
+    """Write the static store dimension as a single flat parquet."""
+    client = s3_client()
+    written: list[str] = []
+    dst = f"{gold_root}/dim_store"
+    delete_s3_prefix(dst, client)
+    df.write_parquet(f"{dst}/part-0.parquet")
+    written.append(f"{dst}/part-0.parquet")
+    if gold_local:
+        try:
+            local_dst = Path(gold_local) / "dim_store"
+            local_dst.mkdir(parents=True, exist_ok=True)
+            for old in local_dst.glob("*.parquet"):
+                old.unlink()
+            df.write_parquet(str(local_dst / "part-0.parquet"))
         except Exception as error:  # local mirror is best-effort
             print(f"WARNING: local gold mirror failed: {error}")
     return written
@@ -258,13 +296,35 @@ def build_store_profile(
         .filter((pl.col("date") >= start) & (pl.col("date") <= end))
     )
 
-    # left-join store dims so stores with zero sales still get a profile row
-    df = (
-        daily.join(stores.collect(), on="store_nbr", how="left")
-        .with_columns(pl.col("type").alias("store_type"))
-        .drop("type")
+    # store dims moved to ``dim_store`` — store_profile keeps only
+    # time-varying columns so strings never ride the fact grain
+    return _with_event_ts(daily)
+
+
+def build_dim_store(silver_root: str) -> pl.DataFrame:
+    """Static store attributes — one row per store, no date grain.
+
+    ``event_timestamp`` is pinned to the dataset start (2013-01-01): the
+    dimension is timeless, and Feast's FileSource requires a timestamp
+    column for registry inference/materialization. Any fixed past date
+    works — online serving always wants the single latest (only) row.
+    """
+    stores = _scan_silver(silver_root, "stores")
+    return (
+        stores.select(
+            "store_nbr",
+            pl.col("type").alias("store_type"),
+            "city",
+            "state",
+            pl.col("cluster").cast(pl.Int32),
+        )
+        .sort("store_nbr")
+        .collect()
+        .with_columns(
+            pl.lit(datetime(2013, 1, 1)).alias("event_timestamp"),
+            pl.lit(datetime.now(timezone.utc)).alias("created"),
+        )
     )
-    return _with_event_ts(df)
 
 
 BUILDERS = {
@@ -275,7 +335,20 @@ BUILDERS = {
 
 
 def _add_dt(df: pl.DataFrame) -> pl.DataFrame:
-    return df.with_columns(pl.col("date").dt.strftime("%Y-%m-%d").alias("dt"))
+    # month-level hive partition; day granularity lives in the file name
+    return df.with_columns(pl.col("date").dt.strftime("%Y-%m").alias("dt"))
+
+
+def _downcast(df: pl.DataFrame) -> pl.DataFrame:
+    """Float64 -> Float32 for every feature column except the ``sales``
+    label. Halves parquet size and removes downstream casts; float32 is
+    lossless enough for lag/rolling features and RMSLE."""
+    cols = [
+        name
+        for name, dtype in df.schema.items()
+        if dtype == pl.Float64 and name != "sales"
+    ]
+    return df.with_columns(pl.col(cols).cast(pl.Float32)) if cols else df
 
 
 def run_gold(
@@ -285,6 +358,18 @@ def run_gold(
     gold_root: str = "s3://gold",
     gold_local: str | None = None,
 ) -> dict[str, Any]:
+    if feature_set == "dim_store":
+        # static dimension — window-independent, written once per run
+        df = _downcast(build_dim_store(silver_root))
+        paths = _write_dim_store(df, gold_root, gold_local or _default_gold_local())
+        return {
+            "feature_set": feature_set,
+            "window_key": window_key,
+            "rows_out": df.height,
+            "paths": paths,
+            "finished_at": datetime.now(timezone.utc).isoformat(),
+        }
+
     bounds = parse_window(window_key)
     if bounds is None:
         return {
@@ -305,7 +390,7 @@ def run_gold(
             (pl.col("date") >= start) & (pl.col("date") <= end)
         )
 
-    df = _add_dt(df)
+    df = _downcast(_add_dt(df))
     rows = df.height
     paths = _write_gold_partitioned(
         df, feature_set, gold_root, gold_local or _default_gold_local()

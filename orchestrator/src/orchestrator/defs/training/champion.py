@@ -30,6 +30,27 @@ def _current_champion_rmsle(client: MlflowClient) -> float | None:
     return float(raw) if raw is not None else None
 
 
+def _logged_model_for_run(client: MlflowClient, run_id: str):
+    """Return the READY LoggedModel produced by ``run_id`` (MLflow 3.x).
+
+    ``mlflow.*.log_model`` no longer writes into the run's artifact dir —
+    it creates a LoggedModel (``models:/m-*``) whose ``source_run_id``
+    links back. ``list_artifacts(run_id)`` is therefore always empty for
+    model runs; heuristic runs only have ``model_spec.json``.
+    """
+    for lm in client.search_logged_models(
+        experiment_ids=[_experiment_id(client)], max_results=100
+    ):
+        if lm.source_run_id == run_id and str(lm.status).endswith("READY"):
+            return lm
+    return None
+
+
+def _experiment_id(client: MlflowClient) -> str:
+    exp = client.get_experiment_by_name(EXPERIMENT_NAME)
+    return exp.experiment_id
+
+
 def run_champion_gate(
     best_run_id: str,
     best_rmsle: float,
@@ -37,7 +58,14 @@ def run_champion_gate(
 ) -> dict[str, Any]:
     if tracking_uri:
         mlflow.set_tracking_uri(tracking_uri)
-    client = MlflowClient()
+        # the registry client resolves separately from tracking — without
+        # this it falls back to a local ./mlruns file store and the alias
+        # never reaches the MLflow server
+        mlflow.set_registry_uri(tracking_uri)
+    client = MlflowClient(
+        tracking_uri=tracking_uri or None,
+        registry_uri=tracking_uri or None,
+    )
     incumbent_rmsle = _current_champion_rmsle(client)
 
     if incumbent_rmsle is not None and best_rmsle >= incumbent_rmsle:
@@ -48,20 +76,16 @@ def run_champion_gate(
             "challenger_rmsle": best_rmsle,
         }
 
-    run = client.get_run(best_run_id)
-    model_uri = f"runs:/{best_run_id}/model"
-    # seasonal_naive logs no 'model' artifact — register metrics-only run is
-    # not allowed, so promote only runs that have a model artifact
-    artifacts = [a.path for a in client.list_artifacts(best_run_id)]
-    if not any("model" in a for a in artifacts):
+    lm = _logged_model_for_run(client, best_run_id)
+    if lm is None:
         return {
             "promoted": False,
-            "reason": "best run has no model artifact (heuristic baseline)",
+            "reason": "best run has no logged model (heuristic baseline)",
             "champion_rmsle": incumbent_rmsle,
             "challenger_rmsle": best_rmsle,
         }
 
-    result = mlflow.register_model(model_uri, MODEL_NAME)
+    result = mlflow.register_model(lm.model_uri, MODEL_NAME)
     version = result.version
     client.set_model_version_tag(
         MODEL_NAME, version, "val_rmsle", f"{best_rmsle:.6f}"
@@ -73,7 +97,7 @@ def run_champion_gate(
     return {
         "promoted": True,
         "version": version,
-        "model_uri": model_uri,
+        "model_uri": lm.model_uri,
         "champion_rmsle": incumbent_rmsle,
         "challenger_rmsle": best_rmsle,
         "experiment": EXPERIMENT_NAME,
@@ -97,25 +121,44 @@ def champion_gate(
     experiment = client.get_experiment_by_name(EXPERIMENT_NAME)
     if experiment is None:
         raise RuntimeError(f"experiment {EXPERIMENT_NAME} not found")
+    logged_by_run = {
+        lm.source_run_id
+        for lm in client.search_logged_models(
+            experiment_ids=[experiment.experiment_id], max_results=200
+        )
+        if str(lm.status).endswith("READY")
+    }
     runs = client.search_runs(
         experiment_ids=[experiment.experiment_id],
-        filter_string="tags.as_of_date IS NOT NULL",
         order_by=["attributes.start_time DESC"],
-        max_results=10,
+        max_results=50,
     )
-    # group by as_of_date, take newest group, pick min val_rmsle
-    best_run, best_rmsle = None, float("inf")
-    seen_dates: set[str] = set()
+
+    def _has_model(run_id: str) -> bool:
+        # MLflow 3.x: models are LoggedModels, not run artifacts — check the
+        # source_run_id link instead of list_artifacts (always empty)
+        return run_id in logged_by_run
+
+    # group by as_of_date (insertion order = newest first); within each
+    # date pick the lowest val_rmsle among runs that actually have a model
+    by_date: dict[str, list] = {}
     for r in runs:
         as_of = (r.data.tags or {}).get("as_of_date")
-        if as_of in seen_dates:
+        if as_of:
+            by_date.setdefault(as_of, []).append(r)
+
+    best_run, best_rmsle = None, float("inf")
+    for group in by_date.values():
+        candidates = [
+            r for r in group
+            if r.data.metrics.get("val_rmsle") is not None
+            and _has_model(r.info.run_id)
+        ]
+        if not candidates:
             continue
-        seen_dates.add(as_of)
-        rmsle_val = r.data.metrics.get("val_rmsle")
-        if rmsle_val is not None and rmsle_val < best_rmsle:
-            best_run, best_rmsle = r, rmsle_val
-        if len(seen_dates) >= 5:
-            break
+        best_run = min(candidates, key=lambda r: r.data.metrics["val_rmsle"])
+        best_rmsle = best_run.data.metrics["val_rmsle"]
+        break  # newest as_of_date group only
     if best_run is None:
         raise RuntimeError("no arena runs with val_rmsle found")
 
@@ -130,7 +173,9 @@ def champion_gate(
             "promoted": dg.MetadataValue.bool(outcome["promoted"]),
             "reason": dg.MetadataValue.text(str(outcome.get("reason", ""))),
             "challenger_rmsle": dg.MetadataValue.float(outcome["challenger_rmsle"]),
-            "champion_rmsle": dg.MetadataValue.float(outcome["champion_rmsle"] or -1),
+            "champion_rmsle": dg.MetadataValue.float(
+                float(outcome["champion_rmsle"]) if outcome["champion_rmsle"] is not None else -1.0
+            ),
             "version": dg.MetadataValue.text(str(outcome.get("version", ""))),
         }
     )

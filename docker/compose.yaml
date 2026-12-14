@@ -105,7 +105,7 @@ services:
       - -ec
       - >
         mlflow server
-        --backend-store-uri "postgresql+psycopg://$${POSTGRES_USER}:$${POSTGRES_PASSWORD}@$${POSTGRES_HOST}:$${POSTGRES_PORT}/$${MLFLOW_PG_DB}"
+        --backend-store-uri "postgresql+psycopg2://$${POSTGRES_USER}:$${POSTGRES_PASSWORD}@$${POSTGRES_HOST}:$${POSTGRES_PORT}/$${MLFLOW_PG_DB}"
         --default-artifact-root s3://mlflow/
         --host 0.0.0.0
         --port 5000
@@ -127,10 +127,10 @@ services:
     env_file:
       - ../.env
     environment:
-      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
-      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
-      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
-      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT}
+      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI:-http://mlflow:5000}
+      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}
+      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING:-redis:6379}
+      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}
       AWS_ALLOW_HTTP: "true"
     depends_on:
       postgres:
@@ -180,10 +180,10 @@ services:
     env_file:
       - ../.env
     environment:
-      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
-      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
-      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
-      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT}
+      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI:-http://mlflow:5000}
+      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}
+      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING:-redis:6379}
+      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}
       AWS_ALLOW_HTTP: "true"
     depends_on:
       postgres:
@@ -222,9 +222,18 @@ services:
     env_file:
       - ../.env
     environment:
-      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI}
-      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT}
-      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING}
+      # :- defaults are required: compose interpolates ${VAR} from the
+      # project env (docker/.env or shell), NOT from env_file ../.env —
+      # without them these arrive as empty strings and silently break
+      # clients that treat "" as a real value.
+      MLFLOW_TRACKING_URI: ${MLFLOW_INTERNAL_TRACKING_URI:-http://mlflow:5000}
+      MINIO_ENDPOINT: ${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}
+      AWS_ENDPOINT_URL: ${MINIO_INTERNAL_ENDPOINT:-http://minio:9000}
+      AWS_ALLOW_HTTP: "true"
+      REDIS_CONNECTION_STRING: ${REDIS_DOCKER_CONNECTION_STRING:-redis:6379}
+      FEAST_REPO_PATH: /app/feature_repo
+      GOLD_ROOT: /app/data/gold
+      SILVER_ROOT: s3://silver
     depends_on:
       redis:
         condition: service_healthy

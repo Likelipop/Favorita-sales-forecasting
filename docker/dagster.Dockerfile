@@ -3,7 +3,7 @@ FROM python:3.11-slim
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /usr/local/bin/
 
 RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates curl && \
+    apt-get install -y --no-install-recommends ca-certificates curl libgomp1 && \
     rm -rf /var/lib/apt/lists/*
 
 WORKDIR /opt/dagster/app

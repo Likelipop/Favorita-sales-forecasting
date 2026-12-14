@@ -166,16 +166,21 @@ def resources() -> dg.Definitions:
         resources={
             "bronze_silver_io_manager": BronzeSilverIOManager(),
             "rustfs": RustFSResource(
-                endpoint_url=os.getenv(
-                    "MINIO_ENDPOINT",
-                    os.getenv("MINIO_INTERNAL_ENDPOINT", "http://localhost:9000"),
+                endpoint_url=(
+                    os.getenv("MINIO_ENDPOINT")
+                    or os.getenv("MINIO_INTERNAL_ENDPOINT")
+                    or "http://localhost:9000"
                 ),
                 region_name=os.getenv("AWS_DEFAULT_REGION", "us-east-1"),
             ),
             "mlflow": MLflowResource(
-                tracking_uri=os.getenv(
-                    "MLFLOW_TRACKING_URI",
-                    os.getenv("MLFLOW_INTERNAL_TRACKING_URI", "http://localhost:5000"),
+                # MLFLOW_TRACKING_URI may be set-but-empty in container env;
+                # os.getenv would return "" instead of the default, silently
+                # falling back to a local ./mlruns file store
+                tracking_uri=(
+                    os.getenv("MLFLOW_TRACKING_URI")
+                    or os.getenv("MLFLOW_INTERNAL_TRACKING_URI")
+                    or "http://localhost:5000"
                 )
             ),
             "feast": FeastResource(

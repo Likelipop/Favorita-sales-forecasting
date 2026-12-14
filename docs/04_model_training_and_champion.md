@@ -24,10 +24,14 @@ the signature `(train_df, val_df) -> (val_predictions, artifact)`:
 | Family | Implementation | Role |
 |--------|---------------|------|
 | `seasonal_naive` | mean of `sales_lag_7d`/`sales_lag_28d` | heuristic baseline — metrics-only run, **no model artifact** (cannot be promoted) |
-| `ridge` | sklearn `Ridge` + median-impute + one-hot categoricals | linear baseline |
-| `lightgbm` | `LGBMRegressor`, 300 trees, native categoricals | GBDT candidate |
-| `xgboost` | `XGBRegressor`, `enable_categorical=True` | GBDT candidate |
-| `catboost` | `CatBoostRegressor`, `cat_features` by index | GBDT candidate |
+| `ridge` | sklearn `Ridge` on dense float32, ordinal cat codes | linear baseline |
+| `lightgbm` | `LGBMRegressor`, 300 trees, `categorical_feature` indices | GBDT candidate — the only true-categorical model |
+| `xgboost` | `XGBRegressor`, `tree_method="hist"` | GBDT candidate — cat codes as numeric (no pandas categorical on numpy input) |
+| `catboost` | `CatBoostRegressor` | GBDT candidate — cat codes as numeric (CatBoost rejects float cat cols on numpy) |
+
+All fitters consume `TrainingData` — numpy float32 features + int16
+ordinal cat codes — never pandas. Single-threaded
+(`MODEL_THREADS=1`) to stay inside the constrained Docker VM.
 
 Predictions are clipped at 0 (sales can't be negative) and evaluated with
 **RMSLE** — the Kaggle Favorita metric — plus MAE and MAPE
@@ -36,17 +40,25 @@ Predictions are clipped at 0 (sales can't be negative) and evaluated with
 ## Training Data
 
 `orchestrator/src/orchestrator/training_lib/dataset.py` assembles the
-frame by scanning the gold parquet mirror (`data/gold/`), joining the
-three feature sets on `(store_nbr, date)` / `date`, and returning pandas
-with categoricals typed. `split_xy` enforces the leakage contract —
-feature columns are everything except `NON_FEATURE_COLS`.
+frame by scanning the gold parquet mirror (`data/gold/`), joining
+`sales_features ⋈ calendar_features ⋈ store_profile` plus the static
+`dim_store` on `store_nbr`, and returning a `TrainingData` — numpy
+float32 matrix + int16 cat codes + sorted dates, **no pandas**. Month
+partitions (`dt=YYYY-MM`) are pruned before `collect()`, and
+`TrainingData.window()` returns zero-copy slices for train/val.
+`NON_FEATURE_COLS` remains the leakage contract.
+
+Default train window is the **last 730 days** before `as_of_date`
+(`DEFAULT_TRAIN_DAYS`) — the full-baseline 2013→2016 run is opt-in via
+`train_days=0`. The `families` op_config restricts which families run
+(one MLflow run each) for memory-constrained hosts.
 
 Splits (defined in `defs/training/arena.py`, mirroring
 `simulation/splitter.py`):
 
 | Split | Range | Use |
 |-------|-------|-----|
-| train | 2013-01-01 → `as_of_date` (default 2016-12-31) | fit |
+| train | last `train_days` (default 730) before `as_of_date` (default 2016-12-31) | fit |
 | val | 2017-01-01 → 2017-03-31 | model selection + gate metric |
 | replay | 2017-04-01 → 2017-08-15 | streaming evaluation (later phases) |
 
@@ -94,7 +106,10 @@ Two deliberate choices:
 ## Current State
 
 - `initial_benchmark_job` = `train_model_arena` → `champion_gate`.
-- Requires gold data for train (2013–2016) **and** val (2017 Q1) windows
-  materialized first — the arena raises a clear error on empty splits.
-- End-to-end arena run is pending: needs `act1_baseline` fed through
-  bronze → silver → gold for both windows.
+- Gold v2 materialized for act1 windows (baseline + val) including
+  `dim_store`; see `mi_doc/notes/09_gold_redesign_and_training_pipeline.md`.
+- First arena run completed on the 730-day window: all five families
+  logged MLflow runs; peak RSS ~1.3GB (was ~3.9GB on the pandas path).
+  All-families-in-one-process can still exceed the ~1.5GB the Dagster
+  step worker effectively gets on the 2.6GB Docker VM — use the
+  `families` op_config to run subsets when needed.
